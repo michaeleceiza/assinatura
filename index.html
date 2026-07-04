@@ -50,6 +50,12 @@
   .recibo .selo { font-size: 3rem; }
   .rodape { text-align: center; font-size: .72rem; color: var(--muted); padding: 16px; }
   .oculto { display: none !important; }
+  @media print {
+    body { background: #fff; padding: 0; }
+    .noprint, .rodape, .linhaBotoes { display: none !important; }
+    .wrap > .card:not(#cartaoRecibo):not(#cabecalho) { display: none !important; }
+    .card { box-shadow: none; }
+  }
   @media (prefers-color-scheme: dark) {
     :root { --ink: #f2f2f5; --card: #232327; --bg: #131316; --linha: #3a3a42;
             --muted: #9d9da8; --brand: #9fa4ff; }
@@ -91,15 +97,17 @@
     <input type="text" id="nome" autocomplete="name" placeholder="Seu nome como no documento">
     <label for="cpf">CPF</label>
     <input type="tel" id="cpf" inputmode="numeric" autocomplete="off" placeholder="000.000.000-00" maxlength="14">
-    <label>Desenhe sua assinatura</label>
+    <label>Desenhe sua assinatura — ou importe uma foto/imagem dela</label>
     <div id="canvasWrap">
       <canvas id="canvas"></canvas>
       <div class="guia"></div>
     </div>
     <div class="linhaBotoes">
       <button class="secundario" id="btnLimpar" type="button">Limpar</button>
+      <button class="secundario" id="btnImportar" type="button">Importar imagem</button>
       <button class="secundario" id="btnGeo" type="button">Compartilhar localização (opcional)</button>
     </div>
+    <input type="file" id="arquivoAssinatura" accept="image/*" class="oculto">
     <label class="consent">
       <input type="checkbox" id="consent">
       <span id="textoConsent">Declaro que li integralmente o documento acima, que sou o titular do CPF informado e
@@ -117,8 +125,12 @@
     <h2>Documento assinado</h2>
     <p class="muted" id="reciboDetalhe"></p>
     <p class="hash" id="reciboHash"></p>
-    <div class="aviso">Guarde este comprovante (tire um print desta tela). O advogado responsável
-    receberá a confirmação automaticamente e poderá lhe enviar a via final com o certificado de conclusão.</div>
+    <div class="aviso">Guarde este comprovante — salve em PDF pelo botão abaixo (ou tire um print).
+    O advogado responsável receberá a confirmação automaticamente e poderá lhe enviar a via final
+    com o certificado de conclusão.</div>
+    <div class="linhaBotoes noprint" style="justify-content:center; margin-top:12px">
+      <button class="secundario" id="btnComprovante" type="button">Salvar comprovante (PDF)</button>
+    </div>
   </div>
 
   <p class="rodape">
@@ -310,6 +322,50 @@
     atualizarBotao();
   });
 
+  // ===== Importar imagem da assinatura (foto/scan) =====
+  $("btnImportar").addEventListener("click", function () { $("arquivoAssinatura").click(); });
+  $("arquivoAssinatura").addEventListener("change", function () {
+    var f = this.files && this.files[0];
+    this.value = "";
+    if (!f) return;
+    var url = URL.createObjectURL(f);
+    var img = new Image();
+    img.onload = function () { URL.revokeObjectURL(url); desenharImportada(img); };
+    img.onerror = function () { URL.revokeObjectURL(url); alert("Não foi possível ler a imagem. Tente uma foto JPG ou PNG."); };
+    img.src = url;
+  });
+
+  function desenharImportada(img) {
+    // Reduz e remove o fundo claro (papel) — a tinta escura vira opaca,
+    // o resto fica transparente (mesmo recorte da ferramenta do app).
+    var off = document.createElement("canvas");
+    var esc = Math.min(1, 1000 / Math.max(1, img.naturalWidth));
+    off.width = Math.max(1, Math.round(img.naturalWidth * esc));
+    off.height = Math.max(1, Math.round(img.naturalHeight * esc));
+    var octx = off.getContext("2d");
+    octx.drawImage(img, 0, 0, off.width, off.height);
+    try {
+      var dados = octx.getImageData(0, 0, off.width, off.height);
+      var px = dados.data;
+      for (var i = 0; i < px.length; i += 4) {
+        var lum = (0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]) / 255;
+        px[i + 3] = lum >= 0.78 ? 0 : Math.round(Math.min(1, (0.78 - lum) / 0.78 * 1.4) * 255);
+      }
+      octx.putImageData(dados, 0, 0);
+    } catch (e) { /* sem recorte, segue com a imagem original */ }
+    // Encaixa centrado no quadro de assinatura.
+    var dpr = window.devicePixelRatio || 1;
+    var cw = canvas.width / dpr, ch = canvas.height / dpr;
+    ctx.clearRect(0, 0, cw, ch);
+    var m = 8;
+    var fator = Math.min((cw - 2 * m) / off.width, (ch - 2 * m) / off.height);
+    var dw = off.width * fator, dh = off.height * fator;
+    ctx.drawImage(off, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+    estado.temTraco = true;
+    atualizarBotao();
+    if (!iniciouEvento) { iniciouEvento = true; eventoSeguro("iniciou_assinatura"); }
+  }
+
   // ===== Geolocalização opcional =====
   $("btnGeo").addEventListener("click", function () {
     var btn = this;
@@ -358,7 +414,8 @@
     var btn = $("btnAssinar");
     btn.textContent = "Enviando…";
     try {
-      var png = canvas.toDataURL("image/png").split(",")[1];
+      var png = pngDoCanvas();
+      if (!png) throw new Error("A imagem da assinatura ficou pesada demais. Limpe e desenhe, ou importe uma foto menor.");
       var resposta = await rpc("env_assinar", {
         p_token: token,
         p_nome: $("nome").value.trim(),
@@ -377,6 +434,23 @@
       atualizarBotao();
     }
   }
+
+  // PNG do quadro, reduzindo pela metade até caber no teto do servidor (500 KB).
+  function pngDoCanvas() {
+    var fonte = canvas;
+    for (var t = 0; t < 4; t++) {
+      var b64 = fonte.toDataURL("image/png").split(",")[1];
+      if (b64.length * 0.75 <= 490000) return b64;
+      var menor = document.createElement("canvas");
+      menor.width = Math.max(1, Math.round(fonte.width / 2));
+      menor.height = Math.max(1, Math.round(fonte.height / 2));
+      menor.getContext("2d").drawImage(fonte, 0, 0, menor.width, menor.height);
+      fonte = menor;
+    }
+    return null;
+  }
+
+  $("btnComprovante").addEventListener("click", function () { window.print(); });
 
   function mensagemAmigavel(m) {
     if (/cpf nao confere/i.test(m)) return "O CPF digitado não confere com o cadastro feito pelo advogado. Confira os números ou entre em contato com o escritório.";
