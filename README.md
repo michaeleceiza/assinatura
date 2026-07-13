@@ -1,4 +1,4 @@
-# Assinatura Eletrônica — PJeAssist
+# Assinatura Eletrônica — PJe HUB
 
 Página pública de assinatura eletrônica de documentos do escritório
 Eceiza Nunes Advocacia. O signatário recebe um link individual e secreto,
