@@ -199,6 +199,11 @@
     if (env.erro === "indisponivel") {
       falhar("Documento indisponível", "Este envelope foi cancelado ou ainda não foi liberado para assinatura."); return;
     }
+    // Servidor novo (ciclo 1.984) avisa já na abertura que o link travou por
+    // CPF errado; o antigo não manda o campo e nada muda.
+    if (env.bloqueado === true) {
+      falhar("Assinatura bloqueada", MENSAGEM_BLOQUEADO); return;
+    }
 
     $("titulo").textContent = env.titulo;
     $("subtitulo").textContent = "Signatário: " + env.nome +
@@ -424,12 +429,25 @@
         p_geo: estado.geo,
         p_consentimento: $("textoConsent").textContent.replace(/\s+/g, " ").trim()
       });
+      // Servidor novo (ciclo 1.984) DEVOLVE a recusa de CPF em vez de lançá-la —
+      // lançar desfazia a contagem de tentativas. `{"erro":...}` com HTTP 200
+      // NÃO é assinatura: sem esta checagem a página mostraria um recibo falso.
+      if (!resposta || resposta.erro || !resposta.protocolo) {
+        var recusa = new Error(resposta && resposta.erro === "bloqueado" ? "assinatura bloqueada"
+                             : resposta && resposta.erro === "cpf" ? "cpf nao confere"
+                             : "resposta inesperada do servidor");
+        recusa.restantes = resposta ? resposta.restantes : undefined;
+        throw recusa;
+      }
       mostrarRecibo(resposta);
     } catch (e) {
+      if (/assinatura bloqueada/i.test(e.message)) {
+        falhar("Assinatura bloqueada", MENSAGEM_BLOQUEADO); return;
+      }
       estado.enviando = false;
       btn.textContent = "Assinar documento";
       var box = $("erroEnvio");
-      box.textContent = mensagemAmigavel(e.message);
+      box.textContent = mensagemAmigavel(e.message, e.restantes);
       mostrar("erroEnvio");
       atualizarBotao();
     }
@@ -452,8 +470,16 @@
 
   $("btnComprovante").addEventListener("click", function () { window.print(); });
 
-  function mensagemAmigavel(m) {
-    if (/cpf nao confere/i.test(m)) return "O CPF digitado não confere com o cadastro feito pelo advogado. Confira os números ou entre em contato com o escritório.";
+  var MENSAGEM_BLOQUEADO = "Por segurança, a assinatura por este link foi bloqueada depois de 5 tentativas com CPF incorreto. Peça ao escritório um novo envio.";
+
+  function mensagemAmigavel(m, restantes) {
+    if (/cpf nao confere/i.test(m)) {
+      var aviso = "O CPF digitado não confere com o cadastro feito pelo advogado. Confira os números ou entre em contato com o escritório.";
+      if (typeof restantes === "number" && restantes >= 0)
+        aviso += restantes === 1 ? " Resta 1 tentativa antes do bloqueio."
+                                 : " Restam " + restantes + " tentativas antes do bloqueio.";
+      return aviso;
+    }
     if (/ja assinado/i.test(m)) return "Este documento já foi assinado.";
     if (/indisponivel|expirad/i.test(m)) return "Este envelope não está mais disponível para assinatura.";
     return "Não foi possível concluir: " + m;
